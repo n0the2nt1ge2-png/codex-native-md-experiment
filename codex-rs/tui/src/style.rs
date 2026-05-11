@@ -9,6 +9,9 @@ use ratatui::style::Stylize;
 const LIGHT_BG_ACCENT_RGB: (u8, u8, u8) = (0, 95, 135);
 
 pub fn user_message_style() -> Style {
+    if enhanced_native_markdown_style_enabled() {
+        return Style::default().bg(enhanced_surface_bg());
+    }
     user_message_style_for(default_bg())
 }
 
@@ -34,6 +37,21 @@ pub fn proposed_plan_style_for(terminal_bg: Option<(u8, u8, u8)>) -> Style {
         Some(bg) => Style::default().bg(proposed_plan_bg(bg)),
         None => Style::default(),
     }
+}
+
+pub(crate) fn enhanced_surface_bg() -> Color {
+    Color::Rgb(38, 38, 44)
+}
+
+fn enhanced_native_markdown_style_enabled() -> bool {
+    std::env::var("CODEX_NATIVE_MD_STYLE")
+        .map(|value| {
+            matches!(
+                value.to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on" | "enhanced" | "native"
+            )
+        })
+        .unwrap_or(false)
 }
 
 /// Returns the shared accent style for the provided terminal background.

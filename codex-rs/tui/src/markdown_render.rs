@@ -81,6 +81,8 @@ struct MarkdownStyles {
     unordered_list_marker: Style,
     link: Style,
     blockquote: Style,
+    code_block_border: Style,
+    code_block_line: Style,
 }
 
 impl Default for MarkdownStyles {
@@ -100,8 +102,44 @@ impl Default for MarkdownStyles {
             unordered_list_marker: Style::new(),
             link: Style::new().cyan().underlined(),
             blockquote: Style::new().green(),
+            code_block_border: Style::new().dark_gray(),
+            code_block_line: Style::new(),
         }
     }
+}
+
+impl MarkdownStyles {
+    fn enhanced() -> Self {
+        Self {
+            h1: Style::new().bold().underlined().cyan(),
+            h2: Style::new().bold().magenta(),
+            h3: Style::new().bold().cyan(),
+            h4: Style::new().italic().cyan(),
+            h5: Style::new().italic().magenta(),
+            h6: Style::new().italic().dark_gray(),
+            code: Style::new().cyan(),
+            emphasis: Style::new().italic(),
+            strong: Style::new().bold(),
+            strikethrough: Style::new().crossed_out(),
+            ordered_list_marker: Style::new().light_blue(),
+            unordered_list_marker: Style::new().cyan(),
+            link: Style::new().cyan().underlined(),
+            blockquote: Style::new().green(),
+            code_block_border: Style::new().dark_gray(),
+            code_block_line: Style::new(),
+        }
+    }
+}
+
+fn enhanced_markdown_enabled() -> bool {
+    std::env::var("CODEX_NATIVE_MD_STYLE")
+        .map(|value| {
+            matches!(
+                value.to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on" | "enhanced" | "native"
+            )
+        })
+        .unwrap_or(false)
 }
 
 #[derive(Clone, Debug)]
@@ -360,6 +398,7 @@ where
     current_line_style: Style,
     current_line_in_code_block: bool,
     table_state: Option<TableState>,
+    enhanced_markdown: bool,
 }
 
 impl<'a, I> Writer<'a, I>
@@ -367,11 +406,18 @@ where
     I: Iterator<Item = (Event<'a>, Range<usize>)>,
 {
     fn new(input: &'a str, iter: I, wrap_width: Option<usize>, cwd: Option<&Path>) -> Self {
+        let enhanced_markdown = enhanced_markdown_enabled();
+        let styles = if enhanced_markdown {
+            MarkdownStyles::enhanced()
+        } else {
+            MarkdownStyles::default()
+        };
+
         Self {
             input,
             iter,
             text: Text::default(),
-            styles: MarkdownStyles::default(),
+            styles,
             inline_styles: Vec::new(),
             indent_stack: Vec::new(),
             list_indices: Vec::new(),
@@ -394,6 +440,7 @@ where
             current_line_style: Style::default(),
             current_line_in_code_block: false,
             table_state: None,
+            enhanced_markdown,
         }
     }
 
@@ -544,7 +591,11 @@ where
             HeadingLevel::H5 => self.styles.h5,
             HeadingLevel::H6 => self.styles.h6,
         };
-        let content = format!("{} ", "#".repeat(level as usize));
+        let content = if self.enhanced_markdown {
+            String::new()
+        } else {
+            format!("{} ", "#".repeat(level as usize))
+        };
         self.push_line(Line::from(vec![Span::styled(content, heading_style)]));
         self.push_inline_style(heading_style);
         self.needs_newline = false;
@@ -566,8 +617,13 @@ where
             self.push_blank_line();
             self.needs_newline = false;
         }
+        let quote_prefix = if self.enhanced_markdown {
+            vec![Span::styled("│ ".to_string(), self.styles.blockquote)]
+        } else {
+            vec![Span::from("> ")]
+        };
         self.indent_stack.push(IndentContext::new(
-            vec![Span::from("> ")],
+            quote_prefix,
             /*marker*/ None,
             /*is_list*/ false,
         ));
@@ -754,10 +810,13 @@ where
         let width = depth * 4 - 3;
         let marker = if let Some(last_index) = self.list_indices.last_mut() {
             match last_index {
-                None => Some(vec![Span::styled(
-                    " ".repeat(width - 1) + "- ",
-                    self.styles.unordered_list_marker,
-                )]),
+                None => {
+                    let bullet = if self.enhanced_markdown { "• " } else { "- " };
+                    Some(vec![Span::styled(
+                        " ".repeat(width - 1) + bullet,
+                        self.styles.unordered_list_marker,
+                    )])
+                }
                 Some(index) => {
                     *index += 1;
                     Some(vec![Span::styled(
@@ -791,7 +850,6 @@ where
         if !self.text.lines.is_empty() {
             self.push_blank_line();
         }
-        self.in_code_block = true;
 
         // Extract the language token from the info string.  CommonMark info
         // strings can contain metadata after the language, separated by commas,
@@ -802,6 +860,17 @@ where
             .and_then(|s| s.split([',', ' ', '\t']).next())
             .filter(|s| !s.is_empty())
             .map(std::string::ToString::to_string);
+
+        if self.enhanced_markdown {
+            let label = lang.as_deref().unwrap_or("code");
+            self.push_line(Line::from(vec![Span::styled(
+                format!("╭─ {label}"),
+                self.styles.code_block_border,
+            )]));
+            self.flush_current_line();
+        }
+
+        self.in_code_block = true;
         self.code_block_lang = lang;
         self.code_block_buffer.clear();
 
@@ -828,9 +897,19 @@ where
             }
         }
 
+        self.flush_current_line();
         self.needs_newline = true;
         self.in_code_block = false;
         self.indent_stack.pop();
+
+        if self.enhanced_markdown {
+            self.push_line(Line::from(vec![Span::styled(
+                "╰─".to_string(),
+                self.styles.code_block_border,
+            )]));
+            self.flush_current_line();
+            self.needs_newline = true;
+        }
     }
 
     fn start_table(&mut self, alignments: Vec<Alignment>) {
@@ -1660,11 +1739,14 @@ where
     fn push_prewrapped_line(&mut self, line: Line<'static>, pending_marker_line: bool) {
         self.flush_current_line();
         let blockquote_active = self.is_blockquote_active();
-        let style = if blockquote_active {
+        let mut style = if blockquote_active {
             self.styles.blockquote.patch(line.style)
         } else {
             line.style
         };
+        if self.enhanced_markdown && self.in_code_block {
+            style = self.styles.code_block_line.patch(style);
+        }
 
         let mut spans = self.prefix_spans(pending_marker_line);
         spans.extend(line.spans);
@@ -1674,11 +1756,14 @@ where
     fn push_line(&mut self, line: Line<'static>) {
         self.flush_current_line();
         let blockquote_active = self.is_blockquote_active();
-        let style = if blockquote_active {
+        let mut style = if blockquote_active {
             self.styles.blockquote
         } else {
             line.style
         };
+        if self.enhanced_markdown && self.in_code_block {
+            style = self.styles.code_block_line.patch(style);
+        }
         let was_pending = self.pending_marker_line;
 
         self.current_initial_indent = self.prefix_spans(was_pending);
